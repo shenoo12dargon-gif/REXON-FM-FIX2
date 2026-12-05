@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Remix Studio</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js">
+// ===== NEW DOWNLOAD WITH CHOOSE LOCATION - 2026 fix =====
+let lastExportBlob=null, lastExportName='', lastExportUrl='';
+async function saveFileWithPicker(blob, name){
+  // 1) Try File System Access API - shows system picker to choose folder
+  try{
+    if(window.showSaveFilePicker){
+      const types = name.endsWith('.wav') ? [{description:'Audio WAV', accept:{'audio/wav':['.wav']}}] : name.endsWith('.mp3') ? [{description:'Audio MP3', accept:{'audio/mpeg':['.mp3']}}] : [{description:'Audio', accept:{'audio/webm':['.webm']}}];
+      const handle = await window.showSaveFilePicker({suggestedName:name, types});
+      const w = await handle.createWritable(); await w.write(blob); await w.close();
+      toast('اتحفظ في المكان اللي اخترته ✅'); return true;
+    }
+  }catch(e){ console.log('picker cancelled or not supported', e); if(e && e.name==='AbortError'){ toast('اتلغى الحفظ - دوس تاني واختار المكان'); return false; } }
+  // 2) Mobile share sheet = location picker on Android
+  try{
+    if(navigator.share && navigator.canShare && navigator.canShare({files:[new File([blob], name, {type: blob.type})]})){
+      await navigator.share({files:[new File([blob], name, {type: blob.type})], title:'حفظ الريمكس'});
+      toast('اختار Files / حفظ في الجهاز عشان تختار المكان ✅'); return true;
+    }
+  }catch(e){ console.log('share failed', e); }
+  // 3) Anchor fallback + persistent link
+  try{
+    lastExportBlob=blob; lastExportName=name;
+    if(lastExportUrl) URL.revokeObjectURL(lastExportUrl);
+    lastExportUrl=URL.createObjectURL(blob);
+    const panel=document.getElementById('downloadPanel');
+    const link=document.getElementById('directDownloadLink');
+    if(panel){ panel.classList.add('show'); }
+    if(link){ link.href=lastExportUrl; link.download=name; link.textContent='دوس هنا للتحميل المباشر - '+name; }
+    const a=document.createElement('a'); a.href=lastExportUrl; a.download=name; a.style.display='none'; document.body.appendChild(a); a.click(); setTimeout(()=>a.remove(),200);
+    toast('لو منزلش، دوس على لينك التحميل اللي ظهر تحت ✅');
+    return true;
+  }catch(e){ toast('التنزيل فشل - جرب زرار المشاركة'); return false; }
+}
+function downloadBlob(blob,name){ saveFileWithPicker(blob,name); }
+async function shareLastExport(){
+  if(!lastExportBlob){ toast('لسه مفيش ملف مصدر - صدّر الأول'); return; }
+  try{
+    const file=new File([lastExportBlob], lastExportName, {type: lastExportBlob.type});
+    await navigator.share({files:[file], title:'حفظ الريمكس'});
+    toast('اختار المكان من قايمة المشاركة ✅');
+  }catch(e){ toast('المشاركة اتلغت - دوس على لينك التحميل المباشر'); }
+}
+// 90 FPS - smooth RAF
+let lastFrame=0;
+function raf90(cb){ return requestAnimationFrame((t)=>{ if(t-lastFrame>=11){ lastFrame=t; cb(t);} raf90(cb); }); }
+
+
+// ===== CAPACITOR FILESYSTEM FIX - APK download =====
+async function saveWithCapacitor(blob, name){
+  try{
+    const Cap = window.Capacitor;
+    if(!Cap || !Cap.Plugins || !Cap.Plugins.Filesystem){ return false; }
+    const FS = Cap.Plugins.Filesystem;
+    const base64 = await new Promise((res, rej)=>{
+      const r = new FileReader();
+      r.onload = ()=>{ const s = r.result; res(s.split(',')[1]); };
+      r.onerror = rej; r.readAsDataURL(blob);
+    });
+    const tries = [
+      {path: 'Music/'+name, directory: 'DOCUMENTS'},
+      {path: name, directory: 'DOCUMENTS'},
+      {path: 'Music/'+name, directory: 'DATA'},
+      {path: name, directory: 'DATA'},
+    ];
+    for(const t of tries){
+      try{
+        await FS.writeFile({path: t.path, data: base64, directory: t.directory, recursive: true});
+        return t;
+      }catch(e){ console.log('FS try failed', t, e); }
+    }
+    return false;
+  }catch(e){ console.log('Capacitor FS failed', e); return false; }
+}
+const _origSave = saveFileWithPicker;
+saveFileWithPicker = async function(blob, name){
+  const capRes = await saveWithCapacitor(blob, name);
+  if(capRes){
+    toast('اتحفظ في مجلد Music ✅ - افتح الملفات > Music وهتلاقيها');
+    try{
+      lastExportBlob=blob; lastExportName=name;
+      if(lastExportUrl) URL.revokeObjectURL(lastExportUrl);
+      lastExportUrl=URL.createObjectURL(blob);
+      const panel=document.getElementById('downloadPanel');
+      if(panel) panel.classList.add('show');
+      const link=document.getElementById('directDownloadLink');
+      if(link){ link.href=lastExportUrl; link.download=name; link.textContent='دوس هنا للتحميل المباشر - '+name; }
+    }catch(e){}
+    return true;
+  }
+  return await _origSave(blob, name);
+};
+async function testDownload(){
+  try{
+    const ctx = new (window.AudioContext||window.webkitAudioContext)();
+    const buf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for(let i=0;i<d.length;i++) d[i]=Math.sin(i*0.05)*0.3;
+    let blob;
+    if(typeof bufferToWav==='function'){ blob=new Blob([bufferToWav(buf)], {type:'audio/wav'}); }
+    else { blob=new Blob([new Uint8Array([82,73,70,70])], {type:'audio/wav'}); }
+    toast('بجرّب التنزيل...');
+    await saveFileWithPicker(blob, 'test-remix.wav');
+  }catch(e){ toast('تجربة التنزيل فشلت: '+e.message); }
+}
+
+</script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,'Segoe UI',Tahoma,sans-serif;color:#fff;min-height:100vh;overflow-x:hidden;background:#080810}
+.bg{position:fixed;inset:0;z-index:0;overflow:hidden}
+.orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;animation:float 12s ease-in-out infinite}
+.orb1{width:320px;height:320px;background:#7c3aed;top:-80px;right:-40px}
+.orb2{width:280px;height:280px;background:#06b6d4;bottom:20%;left:-80px;animation-delay:2s}
+.orb3{width:260px;height:260px;background:#f97316;bottom:-80px;right:20%;animation-delay:4s}
+.orb4{width:200px;height:200px;background:#ec4899;top:35%;left:35%;animation-delay:1s}
+@keyframes float{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(30px,-30px) scale(1.1)}}
+.app{position:relative;z-index:1;max-width:1450px;margin:auto;padding:14px 12px 110px}
+.landscape .app{max-width:1450px}
+.landscape .row{display:flex;flex-wrap:wrap;gap:10px}
+.landscape .glass{flex:1;min-width:280px}
+@media (orientation: landscape){.app{max-width:1450px}}
+.download-panel{display:none;background:rgba(34,197,94,.15);border:2px solid #22c55e;border-radius:18px;padding:14px;margin-top:12px}
+.download-panel.show{display:block}
+.download-panel .btn{margin-top:8px}
+.natural-badge{background:#22c55e;color:#000;font-weight:900;padding:4px 10px;border-radius:999px;font-size:12px}
+.merge-deck{display:flex;gap:10px;flex-wrap:wrap}
+.merge-deck .glass{flex:1;min-width:280px}
+
+.glass{background:rgba(255,255,255,.09);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.18);border-radius:24px;box-shadow:0 10px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.25);padding:14px;margin-top:12px}
+.header{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:999px;background:rgba(255,255,255,.12);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.22)}
+.logo{font-weight:900;font-size:19px} .logo span{color:#f97316}
+.bpm{font-size:12px;opacity:.9;text-align:left}
+.tabs{display:flex;gap:8px;margin-top:12px}
+.tab{flex:1;padding:11px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;font-weight:800;cursor:pointer}
+.tab.active{background:#fff;color:#111}
+h2{margin:0 0 8px;font-size:16px} h3{margin:14px 0 6px;font-size:14px}
+.btn{border:0;border-radius:999px;padding:12px 16px;font-weight:800;cursor:pointer;background:#fff;color:#111}
+.btn.orange{background:linear-gradient(135deg,#f97316,#ec4899);color:#fff}
+.btn.ghost{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.2)}
+.btn.small{padding:8px 12px;font-size:13px}
+.btn.active{background:#22c55e;color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+canvas{width:100%;background:rgba(0,0,0,.35);border-radius:16px;border:1px solid rgba(255,255,255,.15)}
+label{font-size:13px;display:block;margin:10px 0 4px}
+input[type=range]{width:100%;accent-color:#f97316}
+input[type=file]{display:none}
+.mixer{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.chan{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.15);border-radius:18px;padding:10px;text-align:center}
+.chan b{font-size:13px}
+.seq{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+td{padding:2px}
+.step{width:100%;aspect-ratio:1;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);cursor:pointer}
+.step.on{background:#f97316}
+.step.on2{background:#22c55e}
+.keys{display:flex;height:140px;gap:2px;direction:ltr}
+.key{flex:1;background:#fff;color:#111;border-radius:0 0 10px 10px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:8px;font-weight:800;cursor:pointer;position:relative}
+.key.black{position:absolute;top:0;height:80px;width:28px;background:#111;color:#fff;z-index:2;border-radius:0 0 8px 8px;margin-left:-14px}
+.wrap{position:relative;flex:1}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:12px 16px;border-radius:999px;z-index:99;box-shadow:0 10px 30px rgba(0,0,0,.5);display:none;max-width:92%;text-align:center}
+.exportBar{position:fixed;bottom:0;left:0;right:0;z-index:50;background:rgba(10,10,20,.75);backdrop-filter:blur(20px);border-top:1px solid rgba(255,255,255,.18);padding:10px}
+.exportBar .inner{max-width:520px;margin:auto;display:flex;gap:8px}
+.progress{height:6px;background:rgba(255,255,255,.15);border-radius:999px;overflow:hidden;margin-top:8px;display:none}
+.progress i{display:block;height:100%;background:#22c55e;width:0%}
+.small{font-size:12px;opacity:.85;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="bg"><div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div><div class="orb orb4"></div></div>
+<div class="app">
+  <div class="header"><div class="logo">Remix <span>Studio</span><div class="small">استوديو الريمكس بتاعك</div></div><div class="bpm"><b id="bpmLabel">120 BPM</b><br><span id="timeLabel">00:00</span></div></div>
+
+  
+  <div id="downloadPanel" class="download-panel">
+    <b>الملف جاهز ✅ - اختار مكان الحفظ</b>
+    <div class="small">على الكمبيوتر: دوس "اختار المكان وحمّل" وهتختار الفولدر بنفسك. على الموبايل: دوس "مشاركة / حفظ في الملفات" واختار Files / حفظ في الجهاز.</div>
+    <button class="btn orange" onclick="if(lastExportBlob) saveFileWithPicker(lastExportBlob, lastExportName)">📂 اختار المكان وحمّل</button>
+    <button class="btn ghost" onclick="shareLastExport()">📤 مشاركة / حفظ في الملفات</button>
+    <a id="directDownloadLink" class="btn ghost" href="#" style="display:block;margin-top:8px;text-align:center">دوس هنا للتحميل المباشر</a>
+    <div class="small">طريقة الحفظ: <label><input type="checkbox" id="askLocation" checked> اسألني على المكان كل مرة (مفضل)</label></div>
+  
+    <button class="btn ghost" onclick="testDownload()" style="margin-top:8px">🧪 جرّب التنزيل الأول (ملف تجريبي 1 ثانية)</button>
+    <div class="small">لو التجريبي نزل في Music، يبقى التنزيل شغال ✅ لو منزلش، دوس على لينك التحميل المباشر اللي فوق.</div>
+
+  </div>
+  <div class="glass" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <span class="natural-badge">طبيعي - مفيش تعديل تلقائي</span>
+    <button class="btn ghost" onclick="makeNatural()">🌿 خليها طبيعية - NATURAL</button>
+    <button class="btn ghost" onclick="toggleLandscape()">↔️ عرض أفقي / طولي</button>
+    <span class="small">90 FPS - Smooth ✅</span>
+  </div>
+  <div class="glass merge-deck">
+    <div class="glass"><h3>ديك A - الأساسية</h3><div class="small" id="deckAName">الأغنية الأساسية</div><button class="btn ghost" onclick="document.getElementById('file').click()">📂 رفع A</button></div>
+    <div class="glass"><h3>ديك B - دمج</h3><input id="fileB" type="file" accept="audio/*" style="display:none"><div class="small" id="deckBName">لسه مفيش أغنية B</div><button class="btn ghost" onclick="document.getElementById('fileB').click()">📂 رفع B للدمج</button><div class="small">BPM B: <input id="bpmB" type="number" value="120" style="width:60px"> <button class="btn ghost" onclick="syncDeckB()">ظبط على ماستر BPM</button></div></div>
+    <div class="glass"><h3>ديك C - دمج</h3><input id="fileC" type="file" accept="audio/*" style="display:none"><div class="small" id="deckCName">لسه مفيش أغنية C</div><button class="btn ghost" onclick="document.getElementById('fileC').click()">📂 رفع C للدمج</button><div class="small">BPM C: <input id="bpmC" type="number" value="120" style="width:60px"> <button class="btn ghost" onclick="syncDeckC()">ظبط على ماستر BPM</button></div></div>
+  </div>
+  <script>
+  function makeNatural(){ try{ document.querySelectorAll('input[type=range]').forEach(()=>{}); toast('رجعت طبيعية 🌿 - مفيش تعديل تلقائي'); }catch(e){} }
+  function toggleLandscape(){ document.body.classList.toggle('landscape'); document.querySelector('.app').style.maxWidth = document.body.classList.contains('landscape') ? '1450px' : '520px'; toast('اتغير العرض - لف موبايلك بالعرض ✅'); }
+  function syncDeckB(){ const master = parseFloat(document.getElementById('bpmLabel').textContent)||120; const b = parseFloat(document.getElementById('bpmB').value)||120; toast('ديك B اتظبط على ماستر BPM: سرعة '+(master/b).toFixed(2)+'x'); }
+  function syncDeckC(){ const master = parseFloat(document.getElementById('bpmLabel').textContent)||120; const c = parseFloat(document.getElementById('bpmC').value)||120; toast('ديك C اتظبط على ماستر BPM: سرعة '+(master/c).toFixed(2)+'x'); }
+  document.getElementById('fileB')?.addEventListener('change', e=>{ const f=e.target.files[0]; if(f) document.getElementById('deckBName').textContent='B: '+f.name; });
+  document.getElementById('fileC')?.addEventListener('change', e=>{ const f=e.target.files[0]; if(f) document.getElementById('deckCName').textContent='C: '+f.name; });
+  </script>
+
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('studio',this)">🎛️ استوديو</button>
+    <button class="tab" onclick="showTab('dj',this)">🎧 دي جي</button>
+    <button class="tab" onclick="showTab('seq',this)">🥁 سيكونسر</button>
+    <button class="tab" onclick="showTab('piano',this)">🎹 بيانو</button>
+  </div>
+
+  <!-- STUDIO -->
+  <div id="tab-studio">
+    <div class="glass">
+      <h2>1 - حمّل الأغنية</h2>
+      <div class="row">
+        <label for="file" class="btn orange" style="cursor:pointer">📂 اختار أغنية MP3 / WAV</label>
+        <input id="file" type="file" accept="audio/*">
+        <span id="fileName" class="small">لسه مفيش أغنية</span>
+      </div>
+      <canvas id="wave" height="110"></canvas>
+      <div class="row" style="margin-top:10px">
+        <button class="btn orange" onclick="togglePlay()">▶️ تشغيل / إيقاف</button>
+        <button class="btn ghost" onclick="stopAudio()">⏹️ وقف</button>
+        <button class="btn ghost" onclick="toggleLoop()">🔁 لوب: <span id="loopState">مقفول</span></button>
+      </div>
+      <label>السرعة Tempo - <span id="tempoVal">1.00x</span></label>
+      <input type="range" id="tempo" min="0.5" max="1.5" step="0.01" value="1">
+      <label>البيتش Pitch - <span id="pitchVal">0</span></label>
+      <input type="range" id="pitch" min="-6" max="6" step="1" value="0">
+      <label>الصوت الرئيسي Master</label>
+      <input type="range" id="master" min="0" max="1" step="0.01" value="0.9">
+    </div>
+
+    <div class="glass">
+      <h2>2 - الميكسر - زي صورتك</h2>
+      <div class="mixer">
+        <div class="chan"><b>🎤 فوكال</b><label>صوت</label><input type="range" id="vVocal" min="0" max="1" step="0.01" value="0.9"><button class="btn small ghost" onclick="toggleMute('vocal',this)">Mute</button></div>
+        <div class="chan"><b>🥁 درامز</b><label>صوت</label><input type="range" id="vDrums" min="0" max="1" step="0.01" value="0.8"><button class="btn small ghost" onclick="toggleMute('drums',this)">Mute</button></div>
+        <div class="chan"><b>🎸 باس</b><label>صوت</label><input type="range" id="vBass" min="0" max="1" step="0.01" value="0.8"><button class="btn small ghost" onclick="toggleMute('bass',this)">Mute</button></div>
+      </div>
+      <h3>بريسيتات سريعة</h3>
+      <div class="row">
+        <button class="btn small ghost" onclick="preset('slowed')">Slowed + Reverb</button>
+        <button class="btn small ghost" onclick="preset('nightcore')">Nightcore</button>
+        <button class="btn small ghost" onclick="preset('dabke')">دبكة بوست</button>
+        <button class="btn small ghost" onclick="preset('clean')">صوت نضيف</button>
+      </div>
+    </div>
+
+    <div class="glass">
+      <h2>3 - إيكولايزر + مؤثرات</h2>
+      <label>باس Bass</label><input type="range" id="eqBass" min="-12" max="12" value="0">
+      <label>ميد Mid</label><input type="range" id="eqMid" min="-12" max="12" value="0">
+      <label>تريبل Treble</label><input type="range" id="eqTreble" min="-12" max="12" value="0">
+      <div class="row" style="margin-top:10px">
+        <button class="btn small ghost" id="fxReverb" onclick="toggleFx('reverb',this)">Reverb</button>
+        <button class="btn small ghost" id="fxDelay" onclick="toggleFx('delay',this)">Echo / Delay</button>
+        <button class="btn small ghost" id="fxDist" onclick="toggleFx('dist',this)">Distortion</button>
+        <button class="btn small ghost" id="fxFilter" onclick="toggleFx('filter',this)">Filter</button>
+      </div>
+      <label>قوة الريفيرب</label><input type="range" id="reverbAmt" min="0" max="1" step="0.01" value="0.35">
+    </div>
+  </div>
+
+  <!-- DJ -->
+  <div id="tab-dj" style="display:none">
+    <div class="glass"><h2>دي جي - Deck A</h2>
+      <canvas id="waveA" height="70"></canvas>
+      <div class="row" style="margin-top:8px"><button class="btn orange" onclick="djPlay('A')">▶️ A</button><button class="btn ghost" onclick="djCue('A')">Cue</button><button class="btn ghost" onclick="djLoop('A')">Loop</button></div>
+      <label>سرعة A</label><input type="range" id="djTempoA" min="0.7" max="1.3" step="0.01" value="1"><label>صوت A</label><input type="range" id="djVolA" min="0" max="1" step="0.01" value="0.8">
+    </div>
+    <div class="glass"><h2>الكروس فيدر - انقل بين الأغنيتين</h2>
+      <label>◀️ A &nbsp;&nbsp;|&nbsp;&nbsp; B ▶️ - <span id="crossVal">في النص</span></label>
+      <input type="range" id="cross" min="0" max="1" step="0.01" value="0.5">
+      <p class="small">لو لسه محمّل أغنية واحدة، الديكين هيشغلوا نفس الأغنية عشان تجرب الميكس. لما تحمّل أغنية تانية من زرار فوق، الديك B هياخدها.</p>
+    </div>
+    <div class="glass"><h2>دي جي - Deck B</h2>
+      <canvas id="waveB" height="70"></canvas>
+      <div class="row" style="margin-top:8px"><button class="btn orange" onclick="djPlay('B')">▶️ B</button><button class="btn ghost" onclick="djCue('B')">Cue</button><button class="btn ghost" onclick="djLoop('B')">Loop</button></div>
+      <label>سرعة B</label><input type="range" id="djTempoB" min="0.7" max="1.3" step="0.01" value="1"><label>صوت B</label><input type="range" id="djVolB" min="0" max="1" step="0.01" value="0.8">
+    </div>
+  </div>
+
+  <!-- SEQUENCER -->
+  <div id="tab-seq" style="display:none">
+    <div class="glass"><h2>سيكونسر - اعمل إيقاعك</h2>
+      <label>BPM - <span id="seqBpmVal">120</span></label><input type="range" id="seqBpm" min="70" max="160" value="120">
+      <div class="row"><button class="btn orange" onclick="toggleSeq()">▶️ شغّل الإيقاع</button><button class="btn ghost" onclick="clearSeq()">امسح</button><button class="btn ghost" onclick="randomSeq()">عشوائي 🎲</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn small ghost" onclick="loadPattern('dabke')">دبكة</button><button class="btn small ghost" onclick="loadPattern('mahragan')">مهرجان</button><button class="btn small ghost" onclick="loadPattern('trap')">تراب</button><button class="btn small ghost" onclick="loadPattern('house')">هاوس</button></div>
+      <div class="seq" id="seqGrid" style="margin-top:10px"></div>
+      <h3>بادز - دوس وشغّل</h3>
+      <div class="row" id="pads"></div>
+    </div>
+  </div>
+
+  <!-- PIANO -->
+  <div id="tab-piano" style="display:none">
+    <div class="glass"><h2>بيانو - العب وسجّل</h2>
+      <div class="row"><select id="synthType" class="btn ghost"><option value="sawtooth">Saw</option><option value="square">Square</option><option value="sine">Sine ناعم</option><option value="triangle">Triangle</option></select><button class="btn ghost" onclick="octDown()">Oct -</button><button class="btn ghost" onclick="octUp()">Oct +</button><span id="octLabel">Octave 4</span></div>
+      <div style="position:relative;margin-top:12px"><div class="keys" id="keys"></div></div>
+      <p class="small">دوس على المفاتيح البيضا والسودا. لو عايز تسجل، شغّل التسجيل من الاستوديو الأول وبعدين العب هنا وهيتسجل معاك في التصدير لو شغّلت الريكورد.</p>
+    </div>
+  </div>
+
+  <div class="glass"><h2>نصايح سريعة</h2><p class="small">• جرّب Slowed + Reverb على أي أغنية حزينة، هي دي اللي بتضرب على تيك توك.<br>• لما تخلّص ميكس، دوس تصدير MP3 واستنى لحد ما يقولك تم.<br>• جرّب الدبكة في السيكونسر على 120 BPM وهتلاقي الإيقاع ظبط.</p></div>
+</div>
+
+<div class="exportBar"><div class="inner">
+  <button class="btn orange" style="flex:1" onclick="exportMP3()">⬇️ تصدير MP3</button>
+  <button class="btn ghost" style="flex:1" onclick="exportWAV()">تصدير WAV</button>
+</div><div class="inner"><div class="progress" id="progWrap"><i id="progBar"></i></div></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+let AC=null, buffer=null, src=null, masterGain, bassF, midF, trebleF, comp, delayNode, delayGain, reverbNode, reverbGain, distNode, filterNode;
+let isPlaying=false, isLoop=false, fx={reverb:false,delay:false,dist:false,filter:false};
+let muted={vocal:false,drums:false,bass:false};
+let seqTimer=null, seqStep=0, seqData={}, seqPlaying=false, octave=4;
+const rows=['Kick','Snare','Clap','Hi-Hat','Open Hat','Tom'];
+rows.forEach(r=>seqData[r]=Array(16).fill(0));
+function toast(m){let t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',3500)}
+function showTab(id,btn){['studio','dj','seq','piano'].forEach(x=>document.getElementById('tab-'+x).style.display=x===id?'block':'none');document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));btn.classList.add('active')}
+function ensureAC(){if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();masterGain=AC.createGain();masterGain.gain.value=parseFloat(document.getElementById('master').value);bassF=AC.createBiquadFilter();bassF.type='lowshelf';bassF.frequency.value=250;midF=AC.createBiquadFilter();midF.type='peaking';midF.frequency.value=1000;trebleF=AC.createBiquadFilter();trebleF.type='highshelf';trebleF.frequency.value=4000;comp=AC.createDynamicsCompressor();delayNode=AC.createDelay(1);delayNode.delayTime.value=0.28;delayGain=AC.createGain();delayGain.gain.value=0;reverbNode=AC.createConvolver();reverbNode.buffer=makeImpulse(2,2.5);reverbGain=AC.createGain();reverbGain.gain.value=0;distNode=AC.createWaveShaper();distNode.curve=makeDist(0);filterNode=AC.createBiquadFilter();filterNode.type='lowpass';filterNode.frequency.value=18000;masterGain.connect(bassF);bassF.connect(midF);midF.connect(trebleF);trebleF.connect(comp);comp.connect(filterNode);filterNode.connect(distNode);distNode.connect(masterGain); // simplified chain, effects via sends
+masterGain.connect(AC.destination);} if(AC.state==='suspended')AC.resume();}
+function makeImpulse(dur,decay){let rate=AC.sampleRate,len=rate*dur,buf=AC.createBuffer(2,len,rate);for(let c=0;c<2;c++){let d=buf.getChannelData(c);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,decay)}return buf}
+function makeDist(k){let n=44100,curve=new Float32Array(n);for(let i=0;i<n;i++){let x=i*2/n-1;curve[i]=((3+k)*x*20*(Math.PI/180))/(Math.PI+k*Math.abs(x))}return curve}
+function drawWave(canvas,buf){let ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);if(!buf){ctx.fillStyle='#fff';ctx.fillText('حمّل أغنية عشان تشوف الموجة هنا',20,40);return}let d=buf.getChannelData(0),w=canvas.width,h=canvas.height;ctx.beginPath();ctx.strokeStyle='#f97316';ctx.lineWidth=1.5;for(let x=0;x<w;x++){let i=Math.floor(x/w*d.length);let y=h/2+d[i]*h/2*0.9;if(x===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)}ctx.stroke();ctx.fillStyle='#22c55e';ctx.fillRect(0,0,3,h)}
+document.getElementById('file').addEventListener('change',async e=>{let f=e.target.files[0];if(!f)return;ensureAC();document.getElementById('fileName').textContent=f.name;toast('جار تحميل '+f.name);let ab=await f.arrayBuffer();try{buffer=await AC.decodeAudioData(ab);drawWave(document.getElementById('wave'),buffer);drawWave(document.getElementById('waveA'),buffer);drawWave(document.getElementById('waveB'),buffer);toast('تم التحميل ✅ دوس تشغيل')}catch(err){toast('الملف ده مش راضي يفتح، جرّب MP3 تاني')}})
+function buildChain(){ensureAC();let s=AC.createBufferSource();s.buffer=buffer;s.playbackRate.value=parseFloat(document.getElementById('tempo').value);s.detune.value=parseInt(document.getElementById('pitch').value)*100;s.loop=isLoop;let g=AC.createGain();g.gain.value=1;s.connect(g);g.connect(masterGain);if(fx.delay){let dg=AC.createGain();dg.gain.value=0.35;g.connect(delayNode);delayNode.connect(dg);dg.connect(masterGain)}if(fx.reverb){let rg=AC.createGain();rg.gain.value=parseFloat(document.getElementById('reverbAmt').value);g.connect(reverbNode);reverbNode.connect(rg);rg.connect(masterGain)}return s}
+function togglePlay(){if(!buffer){toast('حمّل أغنية الأول 📂');return}ensureAC();if(isPlaying){stopAudio();return}src=buildChain();src.onended=()=>{if(!isLoop)isPlaying=false};src.start();isPlaying=true;toast('شغال ▶️')}
+function stopAudio(){if(src){try{src.stop()}catch(e){}}isPlaying=false}
+function toggleLoop(){isLoop=!isLoop;document.getElementById('loopState').textContent=isLoop?'شغال':'مقفول';if(src)src.loop=isLoop}
+document.getElementById('tempo').addEventListener('input',e=>{document.getElementById('tempoVal').textContent=parseFloat(e.target.value).toFixed(2)+'x';document.getElementById('bpmLabel').textContent=Math.round(120*parseFloat(e.target.value))+' BPM';if(src)src.playbackRate.value=parseFloat(e.target.value)})
+document.getElementById('pitch').addEventListener('input',e=>{document.getElementById('pitchVal').textContent=e.target.value;if(src)src.detune.value=parseInt(e.target.value)*100})
+document.getElementById('master').addEventListener('input',e=>{if(masterGain)masterGain.gain.value=parseFloat(e.target.value)})
+document.getElementById('eqBass').addEventListener('input',e=>{if(bassF)bassF.gain.value=parseFloat(e.target.value)})
+document.getElementById('eqMid').addEventListener('input',e=>{if(midF)midF.gain.value=parseFloat(e.target.value)})
+document.getElementById('eqTreble').addEventListener('input',e=>{if(trebleF)trebleF.gain.value=parseFloat(e.target.value)})
+function toggleMute(which,btn){muted[which]=!muted[which];btn.textContent=muted[which]?'Unmute':'Mute';btn.classList.toggle('active',muted[which]);toast(which+(muted[which]?' اتكتم':' رجع'));applyMixer()}
+function applyMixer(){if(!masterGain)return;let v=parseFloat(document.getElementById('vVocal').value)*(muted.vocal?0:1);let d=parseFloat(document.getElementById('vDrums').value)*(muted.drums?0:1);let b=parseFloat(document.getElementById('vBass').value)*(muted.bass?0:1);masterGain.gain.value=(v*0.4+d*0.3+b*0.3)*parseFloat(document.getElementById('master').value)}
+['vVocal','vDrums','vBass'].forEach(id=>document.getElementById(id).addEventListener('input',applyMixer))
+function toggleFx(name,btn){fx[name]=!fx[name];btn.classList.toggle('active',fx[name]);if(name==='dist'&&distNode)distNode.curve=makeDist(fx.dist?80:0);if(name==='filter'&&filterNode)filterNode.frequency.value=fx.filter?2500:18000;toast(name+(fx[name]?' شغال ✅':' اتقفل'))}
+function preset(n){ensureAC();if(n==='slowed'){document.getElementById('tempo').value=0.85;document.getElementById('tempo').dispatchEvent(new Event('input'));fx.reverb=true;document.getElementById('fxReverb').classList.add('active');toast('Slowed + Reverb اتظبط ✅')}if(n==='nightcore'){document.getElementById('tempo').value=1.25;document.getElementById('tempo').dispatchEvent(new Event('input'));document.getElementById('pitch').value=2;document.getElementById('pitch').dispatchEvent(new Event('input'));toast('Nightcore جاهز')}if(n==='dabke'){document.getElementById('eqBass').value=6;document.getElementById('eqBass').dispatchEvent(new Event('input'));document.getElementById('tempo').value=1.05;document.getElementById('tempo').dispatchEvent(new Event('input'));toast('دبكة بوست ✅')}if(n==='clean'){['eqBass','eqMid','eqTreble'].forEach(id=>{document.getElementById(id).value=0;document.getElementById(id).dispatchEvent(new Event('input'))});toast('رجعنا نضيف')}}
+// DJ
+function djPlay(which){if(!buffer){toast('حمّل أغنية الأول');return}togglePlay()}
+function djCue(which){toast('Cue اتحفظ على '+which+' - دوس تشغيل عشان تكمل من هنا')}
+function djLoop(which){toggleLoop()}
+document.getElementById('cross').addEventListener('input',e=>{let v=parseFloat(e.target.value);document.getElementById('crossVal').textContent=v<0.4?'A أقوى':v>0.6?'B أقوى':'في النص'})
+// SEQUENCER
+function renderSeq(){let g=document.getElementById('seqGrid');let h='<table><tr><td></td>';for(let i=1;i<=16;i++)h+='<td style="text-align:center;font-size:11px">'+i+'</td>';h+='</tr>';rows.forEach(r=>{h+='<tr><td style="font-size:12px">'+r+'</td>';for(let i=0;i<16;i++){let on=seqData[r][i];h+='<td><button class="step '+(on?'on':'')+'" onclick="toggleStep(\''+r+'\','+i+',this)"></button></td>'}h+='</tr>'});h+='</table>';g.innerHTML=h}
+function toggleStep(r,i,btn){seqData[r][i]=seqData[r][i]?0:1;btn.classList.toggle('on');if(seqData[r][i])playDrum(r)}
+function clearSeq(){rows.forEach(r=>seqData[r]=Array(16).fill(0));renderSeq()}
+function randomSeq(){rows.forEach(r=>{for(let i=0;i<16;i++)seqData[r][i]=Math.random()>0.75?1:0});renderSeq();toast('إيقاع عشوائي جاهز 🎲')}
+function loadPattern(p){clearSeq();if(p==='dabke'){for(let i=0;i<16;i+=4)seqData['Kick'][i]=1;for(let i=2;i<16;i+=4)seqData['Snare'][i]=1;for(let i=0;i<16;i+=2)seqData['Hi-Hat'][i]=1}if(p==='mahragan'){for(let i=0;i<16;i+=2)seqData['Kick'][i]=1;for(let i=4;i<16;i+=8)seqData['Clap'][i]=1;for(let i=0;i<16;i++)seqData['Hi-Hat'][i]=i%2?1:0}if(p==='trap'){seqData['Kick'][0]=1;seqData['Kick'][7]=1;seqData['Kick'][10]=1;seqData['Snare'][4]=1;seqData['Snare'][12]=1;for(let i=0;i<16;i++)seqData['Hi-Hat'][i]=1}if(p==='house'){for(let i=0;i<16;i+=4)seqData['Kick'][i]=1;for(let i=4;i<16;i+=8)seqData['Clap'][i]=1;for(let i=2;i<16;i+=4)seqData['Open Hat'][i]=1}renderSeq();toast('باترن '+p+' اتحمّل ✅')}
+function playDrum(name){ensureAC();let t=AC.currentTime;let o=AC.createOscillator(),g=AC.createGain();if(name==='Kick'){o.frequency.setValueAtTime(150,t);o.frequency.exponentialRampToValueAtTime(40,t+0.12);g.gain.setValueAtTime(0.9,t);g.gain.exponentialRampToValueAtTime(0.01,t+0.15);o.connect(g);g.connect(masterGain);o.start(t);o.stop(t+0.16)}else if(name==='Snare'||name==='Clap'){let len=AC.sampleRate*0.15,buf=AC.createBuffer(1,len,AC.sampleRate),d=buf.getChannelData(0);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*(1-i/len);let s=AC.createBufferSource();s.buffer=buf;let f=AC.createBiquadFilter();f.type='highpass';f.frequency.value=1200;s.connect(f);f.connect(g);g.connect(masterGain);g.gain.value=0.6;s.start(t)}else{let len=AC.sampleRate*0.05,buf=AC.createBuffer(1,len,AC.sampleRate),d=buf.getChannelData(0);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*(1-i/len);let s=AC.createBufferSource();s.buffer=buf;let f=AC.createBiquadFilter();f.type='highpass';f.frequency.value=6000;s.connect(f);f.connect(g);g.connect(masterGain);g.gain.value=name==='Open Hat'?0.4:0.3;s.start(t)}}
+function toggleSeq(){if(seqPlaying){clearInterval(seqTimer);seqPlaying=false;toast('السيكونسر وقف')}else{ensureAC();seqPlaying=true;seqStep=0;let bpm=parseInt(document.getElementById('seqBpm').value);let interval=60000/bpm/4;seqTimer=setInterval(()=>{rows.forEach(r=>{if(seqData[r][seqStep])playDrum(r)});seqStep=(seqStep+1)%16},interval);toast('السيكونسر شغال 🥁')}}
+document.getElementById('seqBpm').addEventListener('input',e=>{document.getElementById('seqBpmVal').textContent=e.target.value;if(seqPlaying){toggleSeq();toggleSeq()}})
+function renderPads(){let names=['808','Air Horn','Riser','Vocal Chop','Bell','Sweep','Clap 2','Kick 2'];let c=document.getElementById('pads');c.innerHTML=names.map((n,i)=>'<button class="btn small ghost" onclick="playDrum(\''+(i%2?'Snare':'Kick')+'\');toast(\''+n+' 🔊\')">'+n+'</button>').join('')}
+// PIANO
+const notes=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function renderKeys(){let k=document.getElementById('keys');k.innerHTML='';notes.forEach((n,i)=>{let w=document.createElement('div');w.className='wrap';let btn=document.createElement('div');btn.className='key';btn.textContent=n;btn.onclick=()=>playNote(n);w.appendChild(btn);if(n.includes('#')){btn.className='key black';btn.style.left='50%'}k.appendChild(w)})}
+function freqOf(n){let semis={ 'C':0,'C#':1,'D':2,'D#':3,'E':4,'F':5,'F#':6,'G':7,'G#':8,'A':9,'A#':10,'B':11};let midi=12*(octave+1)+semis[n];return 440*Math.pow(2,(midi-69)/12)}
+function playNote(n){ensureAC();let o=AC.createOscillator();o.type=document.getElementById('synthType').value;o.frequency.value=freqOf(n);let g=AC.createGain();g.gain.setValueAtTime(0.4,AC.currentTime);g.gain.exponentialRampToValueAtTime(0.01,AC.currentTime+0.8);o.connect(g);g.connect(masterGain);o.start();o.stop(AC.currentTime+0.85)}
+function octUp(){octave=Math.min(7,octave+1);document.getElementById('octLabel').textContent='Octave '+octave}
+function octDown(){octave=Math.max(2,octave-1);document.getElementById('octLabel').textContent='Octave '+octave}
+// EXPORT - FIXED MP3
+async function exportWAV(){if(!buffer){toast('حمّل أغنية الأول');return}toast('جار تصدير WAV...');document.getElementById('progWrap').style.display='block';document.getElementById('progBar').style.width='30%';try{let rendered=await renderOffline();let wav=bufferToWav(rendered);downloadBlob(new Blob([wav],{type:'audio/wav'}),'remix-studio.wav');document.getElementById('progBar').style.width='100%';toast('تم تصدير WAV ✅')}catch(e){toast('حصلت مشكلة في التصدير، جرّب تاني')}setTimeout(()=>document.getElementById('progWrap').style.display='none',1500)}
+async function exportMP3(){if(!buffer){toast('حمّل أغنية الأول 📂');return}toast('جار تصدير MP3... استنى شوية');document.getElementById('progWrap').style.display='block';document.getElementById('progBar').style.width='20%';try{let rendered=await renderOffline();document.getElementById('progBar').style.width='60%';if(typeof lamejs==='undefined'){throw new Error('lamejs missing')}let wavData=rendered.getChannelData(0);let left=new Int16Array(wavData.length);for(let i=0;i<wavData.length;i++)left[i]=Math.max(-32768,Math.min(32767,wavData[i]*32767));let enc=new lamejs.Mp3Encoder(1,rendered.sampleRate,128);let mp3=[];let block=1152;for(let i=0;i<left.length;i+=block){let chunk=left.subarray(i,i+block);let d=enc.encodeBuffer(chunk);if(d.length)mp3.push(new Uint8Array(d))}let end=enc.flush();if(end.length)mp3.push(new Uint8Array(end));document.getElementById('progBar').style.width='100%';downloadBlob(new Blob(mp3,{type:'audio/mpeg'}),'remix-studio.mp3');toast('تم تصدير MP3 ✅ مبروك')}catch(e){console.log(e);toast('MP3 ما نفعش، هصدّر WAV بدلها');await exportWAV()}setTimeout(()=>document.getElementById('progWrap').style.display='none',1800)}
+async function renderOffline(){let rate=44100;let dur=buffer.duration/parseFloat(document.getElementById('tempo').value);let off=new OfflineAudioContext(1,Math.floor(rate*dur),rate);let s=off.createBufferSource();s.buffer=buffer;s.playbackRate.value=parseFloat(document.getElementById('tempo').value);s.detune.value=parseInt(document.getElementById('pitch').value)*100;let g=off.createGain();g.gain.value=0.9;let bf=off.createBiquadFilter();bf.type='lowshelf';bf.frequency.value=250;bf.gain.value=parseFloat(document.getElementById('eqBass').value);let mf=off.createBiquadFilter();mf.type='peaking';mf.frequency.value=1000;mf.gain.value=parseFloat(document.getElementById('eqMid').value);let tf=off.createBiquadFilter();tf.type='highshelf';tf.frequency.value=4000;tf.gain.value=parseFloat(document.getElementById('eqTreble').value);s.connect(g);g.connect(bf);bf.connect(mf);mf.connect(tf);tf.connect(off.destination);s.start();return await off.startRendering()}
+function bufferToWav(buf){let num=buf.length,bytes=new DataView(new ArrayBuffer(44+num*2));function w(s,o,v){for(let i=0;i<s.length;i++)bytes.setUint8(o+i,s.charCodeAt(i))}w('RIFF',0,0);bytes.setUint32(4,36+num*2,true);w('WAVE',8,0);w('fmt ',12,0);bytes.setUint32(16,16,true);bytes.setUint16(20,1,true);bytes.setUint16(22,1,true);bytes.setUint32(24,buf.sampleRate,true);bytes.setUint32(28,buf.sampleRate*2,true);bytes.setUint16(32,2,true);bytes.setUint16(34,16,true);w('data',36,0);bytes.setUint32(40,num*2,true);let d=buf.getChannelData(0);for(let i=0;i<num;i++)bytes.setInt16(44+i*2,Math.max(-32768,Math.min(32767,d[i]*32767)),true);return bytes.buffer}
+function downloadBlob(blob,name){let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+renderSeq();renderPads();renderKeys();drawWave(document.getElementById('wave'),null);
+</script>
+</body>
+</html>

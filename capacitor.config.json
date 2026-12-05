@@ -1,0 +1,6 @@
+{
+  "appId": "com.shenoo.remixstudio",
+  "appName": "Remix Studio",
+  "webDir": "www",
+  "server": { "androidScheme": "https" }
+}
